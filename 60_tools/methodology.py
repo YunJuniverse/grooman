@@ -1758,6 +1758,7 @@ def cmd_maincheck(args: argparse.Namespace) -> int:
 # 그 축이 틀리면 «조용한 미탐»이 된다. 내용 판단은 Class B/C 로 올려 **사람이 보는**
 # 현 설계가 이미 맡고 있다. 오탐은 여기서 줄이되(METH-138·139 의 `plan` 정련,
 # METH-141 의 자산 제외) 방식은 경로에 머문다. 이 결정을 뒤집으려면 ADR 을 먼저 쓴다.
+BACKGROUND_LABEL = "백그라운드 작업·스케줄러·큐"
 CLASS_BC_PATTERNS: list[tuple[str, str]] = [
     # (설명, 정규식 — repo 상대경로에 대해 검사)
     ("DB 마이그레이션·스키마", r"(^|/)(migrations?|prisma)/|\.sql$|schema\.(prisma|sql)$"),
@@ -1776,7 +1777,7 @@ CLASS_BC_PATTERNS: list[tuple[str, str]] = [
      r"|(^|/)plans?[._-](pricing|price|billing|tier|quota)"
      r"|(^|/)plans[./]"),
     ("외부 API 계약", r"(^|/)(openapi|swagger)|\.proto$|(^|/)api[-_]?contract"),
-    ("백그라운드 작업·스케줄러·큐", r"(^|/)(cron|scheduler|queue|worker|job)s?[./_-]"),
+    (BACKGROUND_LABEL, r"(^|/)(cron|scheduler|queue|worker|job)s?[./_-]"),
     ("CI·배포 파이프라인", r"^\.github/workflows/|(^|/)(Dockerfile|docker-compose|vercel\.json|fly\.toml)$"),
     ("법무·정책·공개 메시지", r"(^|/)(legal|policy|privacy|terms|compliance)[./_-]"),
 ]
@@ -1798,6 +1799,31 @@ ASSET_EXTS: frozenset[str] = frozenset({
 # 날짜 산출물·관찰 로그 — 실행되는 코드도, 배포되는 정책도 아니다. ai-icons 실측:
 # 스냅샷에 둔 `worker.py` 가 «백그라운드 작업» 트리거에 걸려 Class B 로 거부됐다(METH-149).
 CLASS_SCAN_EXCLUDED_PREFIXES: tuple[str, ...] = ("40_dev/snapshots/", "50_resources/ai_observations/")
+
+
+# 화면 라우트 세그먼트 — «백그라운드» 트리거에서만 제외한다.
+# App Router 는 폴더 이름이 곧 URL 이라 `app/budget/reviews/queue/page.tsx` 의 `queue` 는
+# 작업 큐가 아니라 «검토 대기 목록» 화면 주소다. lifeManager 실측(PR #324): 그 화면의
+# 저장 버튼만 바꾼 PR 이 Class B 로 거부됐다. 제외 조건은 전부 맞아야 한다(하나라도 아니면 건다):
+#   ① 낱말이 `app/` 아래 **폴더 세그먼트**에서만 걸린다 — `app/` 앞 경로·파일명에서 걸리면 그대로 건다
+#   ② `app/api/` 밖이고 파일이 `route.*` 가 아니다 — `app/api/cron/route.ts` 는 진짜 스케줄 진입점
+#   ③ 그 폴더에 `page.*` 가 실제로 있다 — 화면이라는 증거. 못 찾으면(삭제 포함) 건다(fail-closed)
+_APP_ROUTE_RE = re.compile(r"^(?P<head>(?:.*/)?app/)(?!api/)(?:.*/)(?P<file>[^/]+)$")
+_PAGE_FILES: tuple[str, ...] = ("page.tsx", "page.jsx", "page.ts", "page.js", "page.mdx")
+
+
+def _is_screen_route_segment(target: Path, path: str, pattern: str) -> bool:
+    """`path` 가 건 낱말이 화면 라우트 폴더 이름일 뿐인가 — 위 주석의 ①②③."""
+    m = _APP_ROUTE_RE.match(path)
+    if not m:
+        return False
+    head, name = m.group("head"), m.group("file")
+    if re.match(r"route\.[cm]?[jt]sx?$", name, re.IGNORECASE):
+        return False
+    if re.search(pattern, head, re.IGNORECASE) or re.search(pattern, name, re.IGNORECASE):
+        return False
+    folder = (target / path).parent
+    return any((folder / page).is_file() for page in _PAGE_FILES)
 
 
 def _is_asset(path: str) -> bool:
@@ -1824,9 +1850,12 @@ def _classify_change(target: Path, base_ref: str, head_ref: str = "HEAD") -> lis
         if path.startswith(CLASS_SCAN_EXCLUDED_PREFIXES):
             continue  # 날짜 산출물·관찰 로그 — CLASS_SCAN_EXCLUDED_PREFIXES 주석 참조
         for label, pattern in CLASS_BC_PATTERNS:
-            if re.search(pattern, path, re.IGNORECASE):
-                hits.append((label, path))
-                break
+            if not re.search(pattern, path, re.IGNORECASE):
+                continue
+            if label == BACKGROUND_LABEL and _is_screen_route_segment(target, path, pattern):
+                continue  # 화면 주소일 뿐 — _is_screen_route_segment 주석 참조
+            hits.append((label, path))
+            break
     return hits
 
 
