@@ -4551,6 +4551,69 @@ def _rotate_recent_changes(text: str, keep: int = ROTATE_KEEP_RECENT) -> tuple[s
     return new_text, archive, len(bullets) - keep
 
 
+# 날짜 지난 줄 회전. 줄수 상한은 긴 줄과 누적된 «이전 업데이트» 불릿으로 우회됐다.
+# 2026-12 실측: 3개 repo 의 HANDOFF 가 40,000~56,000자였고, 그중 75~88% 가 60일 넘은 날짜만 가진 줄이었다.
+# 요약하지 않는다. 줄에 적힌 가장 늦은 날짜가 기준일보다 오래됐으면 줄을 통째로 보관함으로 옮긴다.
+# 남기는 것: 제목, 인용, 표, 빈 줄, 날짜 없는 줄, 상태 키 줄, 그리고 아직 살아 있을 수 있는 절 전체.
+STALE_KEEP_KEY_RE = re.compile(
+    r"^\s*[-*]?\s*\*\*(Working on|Current Focus|Current mode|Next TODO|Blockers?|Mode)\*\*", re.IGNORECASE)
+# «**이름**: 값» 꼴은 상태를 적은 줄로 보고 남긴다. 확정한 날짜가 오래됐어도 내용은 지금 상태다.
+# 이름에 날짜나 괄호가 들어간 줄(«**Previous update (2026-08-31)**:»)은 이력이라 여기 걸리지 않는다.
+STALE_KEEP_LABEL_RE = re.compile(r"^\s*(?:[-*]\s+)?\*\*[^*()0-9]{1,30}\*\*\s*[:：]")
+STALE_PROTECT_SECTION_RE = re.compile(
+    r"blocker|open issue|open decision|active link|verified|next best|recent change", re.IGNORECASE)
+_STALE_DATE_RE = re.compile(r"(?<![\d.])(?:(20\d\d)-)?(\d{1,2})-(\d{2})(?![\d-])")
+
+
+def _latest_date_in(line: str, today: date) -> date | None:
+    """줄에 적힌 날짜 가운데 가장 늦은 것. 연도 없는 MM-DD 는 오늘 이전의 가장 가까운 해로 본다."""
+    best = None
+    for y, mo, d in _STALE_DATE_RE.findall(line):
+        try:
+            c = date(int(y) if y else today.year, int(mo), int(d))
+        except ValueError:
+            continue
+        if not y and c > today:
+            c = c.replace(year=today.year - 1)
+        if c <= today and (best is None or c > best):
+            best = c
+    return best
+
+
+def _rotate_stale_lines(text: str, days: int, today: date) -> tuple[str, str, int]:
+    """HANDOFF 에서 가장 늦은 날짜가 days 일보다 오래된 줄을 보관용으로 분리한다. (새 본문, 보관분, 줄 수)"""
+    kept: list[str] = []
+    moved: list[str] = []
+    section = ""
+    marker_at = None
+    gap = False
+    for ln in text.split("\n"):
+        if ln.startswith("## "):
+            section = ln
+        stay = (not ln.strip() or ln.startswith("#") or ln.startswith(">") or ln.lstrip().startswith("|")
+                or STALE_PROTECT_SECTION_RE.search(section) or STALE_KEEP_KEY_RE.match(ln)
+                or STALE_KEEP_LABEL_RE.match(ln))
+        if not stay:
+            d = _latest_date_in(ln, today)
+            if d is not None and (today - d).days > days:
+                if marker_at is None:
+                    marker_at = len(kept)
+                    kept.append("")  # 안내 줄 자리
+                moved.append(ln)
+                gap = True
+                continue
+        if not ln.strip() and gap and kept and not kept[-1].strip():
+            continue  # 줄이 빠진 자리에 빈 줄이 겹치면 하나만 남긴다
+        if ln.strip():
+            gap = False
+        kept.append(ln)
+    if not moved:
+        return text, "", 0
+    kept[marker_at] = (f"> 날짜가 {days}일 넘은 줄 {len(moved)}개는 `{LIVE_ARCHIVE_DIR}/` 의 handoff-stale 파일로 옮겼다. "
+                       "지금도 유효한 내용이면 오늘 날짜로 다시 적는다.")
+    return "\n".join(kept), "\n".join(moved).rstrip() + "\n", len(moved)
+
+
 # ship 이 커밋하지 않는 생성물 — 관찰로그·HEAD 에서 언제든 재계산된다 (METH-147 판단 ①).
 GENERATED_PATHS: tuple[str, ...] = (".ai/wrap-state.json", "50_resources/prompting-report.md")
 _GENERATED_IGNORE_BLOCK = (
@@ -4814,11 +4877,22 @@ def cmd_rotate(args: argparse.Namespace) -> int:
 
     ho_p = target / "HANDOFF.md"
     if ho_p.exists():
-        new_text, archive, moved = _rotate_recent_changes(read_text(ho_p))
+        ho_text = read_text(ho_p)
+        new_text, archive, moved = _rotate_recent_changes(ho_text)
         if moved:
             header = f"# HANDOFF Recent Changes 아카이브 — {today} rotate ({moved}건)\n\n"
             actions.append((ho_p, new_text, arch_dir / f"{today}_handoff-recent.md", header + archive))
             info(f"HANDOFF.md: Recent Changes {moved}건 이관 예정 (최신 {ROTATE_KEEP_RECENT}건 유지)")
+            ho_text = new_text
+        stale_days = getattr(args, "stale_days", None)
+        if stale_days:
+            before = len(ho_text)
+            new_text, archive, moved = _rotate_stale_lines(ho_text, stale_days, date.fromisoformat(today))
+            if moved:
+                header = (f"# HANDOFF 날짜 지난 줄 보관 ({today} rotate, {stale_days}일 기준, {moved}줄)\n\n"
+                          "> 원문 그대로 옮긴 사본이다. 요약하거나 고치지 않았다.\n\n")
+                actions.append((ho_p, new_text, arch_dir / f"{today}_handoff-stale.md", header + archive))
+                info(f"HANDOFF.md: {stale_days}일 넘은 줄 {moved}개 이관 예정 ({before:,}자 → {len(new_text):,}자)")
 
     cp_p = target / ".ai" / "checkpoint.md"
     if args.checkpoint and cp_p.exists():
@@ -5002,7 +5076,8 @@ def _live_file_char_warnings(target: Path) -> list[str]:
         text = read_text(p)
         if len(text) > limit:
             out.append(f"{rel}: {len(text):,}자 (규정 ≤{limit:,}자, {len(text)/limit:.1f}×) — 줄수는 지켜도 "
-                       "내용이 쌓였다. 서사·완료 이력은 snapshots/live-archive 로 옮기고 요지만 남긴다.")
+                       "내용이 쌓였다. 서사·완료 이력은 snapshots/live-archive 로 옮기고 요지만 남긴다. "
+                       "기계 회전은 `methodology rotate --stale-days 60` 으로 먼저 본다.")
         if rel in LIVE_FILE_LINE_LIMITS:
             long_lines = [(i + 1, len(l)) for i, l in enumerate(text.splitlines())
                           if len(l) > LIVE_FILE_MAX_LINE_CHARS]
@@ -5980,6 +6055,8 @@ def main(argv: list[str] | None = None) -> int:
     prt.add_argument("--apply", action="store_true", help="실제 이관 (없으면 dry-run)")
     prt.add_argument("--checkpoint", action="store_true",
                      help="checkpoint 도 회전(전체 사본 아카이브 + 상단 요지 유지)")
+    prt.add_argument("--stale-days", dest="stale_days", type=int, default=None, metavar="N",
+                     help="HANDOFF 에서 가장 늦은 날짜가 N일보다 오래된 줄을 보관함으로 옮긴다(요약 없음, 기본 꺼짐)")
     prt.add_argument("--force-order", dest="force_order", action="store_true",
                      help="Done 순서 검사를 건너뛴다 — 문서 순서가 최신-우선이 아닌 것이 의도된 경우만")
     prt.set_defaults(func=cmd_rotate)
