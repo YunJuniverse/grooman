@@ -2,6 +2,6 @@
   "methodology_version": "v4.0",
   "applied_at": "2026-12-08",
   "applied_from": "ai-pipeline-methodology",
-  "upstream_commit": "c88fade",
+  "upstream_commit": "0b03ea2",
   "project_label": "grooman"
 }
