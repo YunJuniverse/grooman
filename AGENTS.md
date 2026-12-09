@@ -34,6 +34,7 @@
 - **외부 게이트 = Blocked 강제 (의무)**: 사람·외부만 풀 수 있는 대기 항목(승인·결제·자격증명·타인 응답)은 TODO `## Blocked` 로 옮기고 HANDOFF Blockers 와 일치시킨다 — Ready 체크박스·notes 에 숨기지 않는다. 등록 전 같은 건이 이미 있는지 grep. 새 TODO ID 는 `methodology.py reserve`. `20_guides/31` §5.
 - **동시 세션 격리**: 같은 repo 에 다른 세션이 돌 가능성이 있으면 `origin/<기본브랜치>` 기반 **격리 워크트리에서 시작**한다. 경로 지정 `git add` 는 안전장치가 아니다. `20_guides/30`.
 - **부팅 시작 (의무)**: 세션 시작 시 *먼저* `python3 60_tools/methodology.py boot` — 출력이 나열한 브리프 본문을 전부 읽고(`00_briefs/standing/` SOP 먼저, 옛 브리프가 충돌하면 사용자 확인) dashboard URL 을 첫 보고에 넣는다. 작업 질문에 곧바로 뛰어들지 않는다. 기본 로드는 `CLAUDE.md` + `HANDOFF.md`, 나머지는 필요 시.
+- **문서 작업물 띄우기 (의무)**: 기획서, 명세, 보고서, ADR 처럼 사람이 읽을 문서를 쓰거나 고쳤으면 보고나 승인 요청 전에 그 파일을 사용자 화면에 먼저 띄운다(쓰는 도구의 파일 열기나 파일 보내기 기능). 고친 문서는 바뀐 위치를 함께 알린다. 띄울 수 없는 환경이면 클릭할 수 있는 경로를 답변 맨 위에 적고 띄우지 못했다고 밝힌다. 경로만 적고 승인을 묻지 않는다.
 - **요청 시 절차**: 반복 작업 «기억해줘» → `00_briefs/standing/SOP_*` · 브리프를 던지면 유형별 폴더 분류 (`00_briefs/_README.md`) · «방법론에 반영해줘» → `methodology.py capsule` 후 커밋·push (`50_resources/meth_outbox/_README.md`).
 - 컨텍스트 요약이 예고되면 *요약 전에* `.ai/checkpoint.md` 부터 갱신한다(`20_guides/06`).
 - 식별자·버전 규칙은 `20_guides/02_식별자_및_버전_관리_규칙.md` 준수 후 새 ID 생성.
