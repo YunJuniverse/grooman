@@ -2584,8 +2584,17 @@ def cmd_init(args: argparse.Namespace) -> int:
     mode = args.type
     today = str(date.today())
 
+    dry_run = bool(getattr(args, "dry_run", False))
+    if getattr(args, "into_existing", False):
+        return _init_into_existing(target, label, mode, today, dry_run)
+    if dry_run:
+        err("--dry-run 은 --into-existing 과 함께만 쓴다.")
+        return 1
+
     if target.exists() and any(target.iterdir()):
-        err(f"target {target} is not empty — use sync instead")
+        err(f"target {target} is not empty")
+        err("이미 코드가 있는 저장소면: init <path> --into-existing  (먼저 --dry-run 으로 계획 확인)")
+        err("이미 방법론을 적용한 곳이면: sync")
         return 1
 
     target.mkdir(parents=True, exist_ok=True)
@@ -2648,6 +2657,214 @@ def cmd_init(args: argparse.Namespace) -> int:
     print("  cd", target)
     print("  python3 60_tools/generate-dashboard.py --serve   # 대시보드 확인")
     print(f"  방법론 갱신 시: python3 {METHODOLOGY_ROOT}/60_tools/methodology.py sync --apply")
+    return 0
+
+
+# ─── 명령: init --into-existing (METH-113) ──────────────────────────────────
+#
+# 이미 코드가 있는 저장소에 방법론을 얹는다. 원칙은 하나다. 있던 파일은 덮어쓰지 않는다.
+# 예외는 둘이다. 규칙 문서(CLAUDE.md, AGENTS.md)는 옮긴 뒤 새 파일에서 연결하고,
+# .gitignore 는 관리 블록만 덧붙인다.
+
+EXISTING_RULES_DIR = "00_briefs/reference"
+EXISTING_RULES_NAMES = {"CLAUDE.md": "project-rules", "AGENTS.md": "project-rules-agents"}
+PROJECT_RULES_HEADING = "## Project Rules"
+CODE_DIR_NAMES = (
+    "src", "app", "apps", "packages", "lib", "libs", "cmd", "internal", "pkg",
+    "server", "client", "backend", "frontend", "web", "api", "services",
+)
+TEST_DIR_NAMES = ("tests", "test", "__tests__", "e2e", "spec", "specs")
+
+
+def _existing_dirs(target: Path, names: tuple[str, ...]) -> list[str]:
+    return [n for n in names if (target / n).is_dir()]
+
+
+def _copy_keep_existing(
+    src: Path,
+    dst: Path,
+    dry_run: bool,
+    skip: Callable[[Path], bool] | None = None,
+) -> tuple[int, list[Path]]:
+    """src 를 dst 로 복사하되 이미 있는 파일은 건드리지 않는다.
+
+    반환: (새로 만든 파일 수, 내용이 달라서 그대로 둔 dst 파일 목록)
+    """
+    if src.is_file():
+        pairs = [(src, dst)]
+    else:
+        pairs = []
+        for sp in sorted(src.rglob("*")):
+            rel = sp.relative_to(src)
+            if sp.is_dir() or _excluded_from_copy(rel) or (skip and skip(rel)):
+                continue
+            pairs.append((sp, dst / rel))
+    created, kept = 0, []
+    for sp, dp in pairs:
+        if dp.exists() or dp.is_symlink():
+            if not dp.is_file() or sp.read_bytes() != dp.read_bytes():
+                kept.append(dp)
+            continue
+        created += 1
+        if not dry_run:
+            dp.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(sp, dp)
+    return created, kept
+
+
+def _free_rules_path(target: Path, stem: str, taken: set[Path]) -> Path:
+    base = target / EXISTING_RULES_DIR
+    cand, n = base / f"{stem}.md", 2
+    while cand.exists() or cand in taken:
+        cand, n = base / f"{stem}-{n}.md", n + 1
+    return cand
+
+
+def _relocate_existing_rules(target: Path, dry_run: bool) -> list[tuple[str, str]]:
+    """기존 CLAUDE.md, AGENTS.md 를 참고 폴더로 옮긴다. 반환: (원래 이름, 옮긴 상대 경로)."""
+    moved: list[tuple[str, str]] = []
+    taken: set[Path] = set()
+    for name, stem in EXISTING_RULES_NAMES.items():
+        old = target / name
+        if old.is_symlink():
+            warn(f"rules     {name} 는 심볼릭 링크({os.readlink(old)}). 링크를 풀고 새 파일로 바꾼다")
+            if not dry_run:
+                old.unlink()
+            continue
+        if not old.is_file():
+            continue
+        dst = _free_rules_path(target, stem, taken)
+        taken.add(dst)
+        if not dry_run:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old), str(dst))
+        rel = dst.relative_to(target).as_posix()
+        moved.append((name, rel))
+        ok(f"rules     {name} → {rel}  (내용 그대로 옮김)")
+    return moved
+
+
+def _project_rules_section(moved: list[tuple[str, str]]) -> str:
+    lines = [
+        "",
+        PROJECT_RULES_HEADING,
+        "",
+        "방법론 적용 전부터 이 저장소에서 쓰던 규칙이다. 작업 전에 아래 파일을 읽는다.",
+        "위 운영 규칙과 어긋나는 내용이 있으면 임의로 고르지 말고 사용자에게 확인한다.",
+        "",
+    ]
+    lines += [f"@{rel}" for _, rel in moved]
+    return "\n".join(lines) + "\n"
+
+
+def _write_init_files_into_existing(
+    target: Path, label: str, mode: str, today: str,
+    moved: list[tuple[str, str]], dry_run: bool,
+) -> list[Path]:
+    """init_files 를 쓴다. 규칙 문서는 새로 쓰고 옮긴 문서를 연결한다. 나머지는 있으면 둔다."""
+    kept: list[Path] = []
+    for src_rel, dst_rel, sub in MANIFEST["init_files"]:
+        src, dst = METHODOLOGY_ROOT / src_rel, target / dst_rel
+        if not src.exists():
+            warn(f"init_file missing in source: {src_rel}")
+            continue
+        is_rules = dst_rel in EXISTING_RULES_NAMES
+        if not is_rules and (dst.exists() or dst.is_symlink()):
+            kept.append(dst)
+            continue
+        content = substitute(read_text(src), label, mode, today) if sub else read_text(src)
+        if is_rules and moved:
+            content = content.rstrip("\n") + "\n" + _project_rules_section(moved)
+        if not dry_run:
+            write_text(dst, content)
+        ok(f"file      {dst_rel}" + ("  (기존 규칙 연결)" if is_rules and moved else ""))
+    return kept
+
+
+def _make_code_dirs_into_existing(target: Path, mode: str, dry_run: bool) -> None:
+    if mode != "fullstack":
+        return
+    code = _existing_dirs(target, CODE_DIR_NAMES)
+    tests = _existing_dirs(target, TEST_DIR_NAMES)
+    if code:
+        info(f"dir       src/ 생략 (이미 있는 코드 폴더: {', '.join(code)})")
+    else:
+        if not dry_run:
+            (target / "src").mkdir(exist_ok=True)
+        ok("dir       src/")
+    if tests:
+        info(f"dir       tests/ 생략 (이미 있는 테스트 폴더: {', '.join(tests)})")
+    else:
+        if not dry_run:
+            (target / "tests" / "unit").mkdir(parents=True, exist_ok=True)
+            (target / "tests" / "integration").mkdir(parents=True, exist_ok=True)
+        ok("dir       tests/")
+
+
+def _report_into_existing(target: Path, kept: list[Path], moved: list[tuple[str, str]], dry_run: bool) -> None:
+    if kept:
+        warn(f"그대로 둔 기존 파일 {len(kept)}개. 방법론 파일과 자리가 겹친다:")
+        for p in kept[:20]:
+            warn(f"  {p.relative_to(target).as_posix()}")
+        if len(kept) > 20:
+            warn(f"  ... 외 {len(kept) - 20}개")
+        warn("shared 경로와 겹친 파일은 다음 sync 가 덮어쓴다. 지킬 내용이면 먼저 다른 자리로 옮긴다.")
+    if dry_run:
+        info("dry-run. 아무것도 쓰지 않았다. 적용하려면 --dry-run 을 뺀다.")
+        return
+    info("done. 다음:")
+    print("  1. CLAUDE.md, AGENTS.md 맨 위 Project Settings 를 채운다")
+    if moved:
+        print(f"  2. 옮긴 규칙 문서({', '.join(rel for _, rel in moved)})에서 운영 규칙과 겹치는 내용을 줄인다")
+    print("  3. 브랜치에서 PR 로 올린다. CI 워크플로가 새로 들어가므로 Class B, 사람이 머지한다")
+    print("  4. 격리 워크트리에서 ship 하려면 그 워크트리에 의존성을 먼저 설치한다 (타입 검사가 돈다)")
+
+
+def _init_into_existing(target: Path, label: str, mode: str, today: str, dry_run: bool) -> int:
+    if not target.is_dir():
+        err(f"{target} 폴더가 없다. 새 프로젝트면 --into-existing 없이 init 한다.")
+        return 1
+    if (target / VERSION_FILE_NAME).exists():
+        err(f"{VERSION_FILE_NAME} 가 이미 있다. 적용된 저장소는 sync 로 갱신한다.")
+        return 1
+
+    info(f"init --into-existing: {target}  label={label}  type={mode}  {'DRY-RUN' if dry_run else 'APPLY'}")
+    kept: list[Path] = []
+
+    # 1) 규칙 문서를 먼저 옮긴다. 아래 복사 단계가 참고 폴더를 채우기 전에 자리를 잡는다.
+    moved = _relocate_existing_rules(target, dry_run)
+
+    # 2) shared_paths, init_paths. 없는 파일만 만든다.
+    for kind, key in (("shared", "shared_paths"), ("scaffold", "init_paths")):
+        for rel in MANIFEST[key]:
+            src = METHODOLOGY_ROOT / rel
+            if not src.exists():
+                continue
+            skip = _init_meta_leak_skip(rel) if key == "init_paths" else None
+            n, k = _copy_keep_existing(src, target / rel, dry_run, skip)
+            kept += k
+            ok(f"{kind:9s} {rel}  ({n} new, {len(k)} kept)")
+
+    # 3) init_files
+    kept += _write_init_files_into_existing(target, label, mode, today, moved, dry_run)
+
+    # 4) PR 템플릿
+    pr_src = METHODOLOGY_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
+    if pr_src.exists():
+        n, k = _copy_keep_existing(pr_src, target / ".github" / "PULL_REQUEST_TEMPLATE.md", dry_run)
+        kept += k
+        if n:
+            ok("file      .github/PULL_REQUEST_TEMPLATE.md")
+
+    # 5) 코드 폴더, 6) .gitignore, 7) 버전 파일
+    _make_code_dirs_into_existing(target, mode, dry_run)
+    if ensure_gitignore(target, dry_run=dry_run):
+        ok("gitignore .gitignore  (기존 규칙 유지, 관리 블록만 추가)")
+    if not dry_run:
+        write_version_file(target, label)
+    ok(f"version   {VERSION_FILE_NAME} → {METHODOLOGY_VERSION}")
+
+    _report_into_existing(target, kept, moved, dry_run)
     return 0
 
 
@@ -5781,6 +5998,12 @@ def main(argv: list[str] | None = None) -> int:
     pi.add_argument("path", help="대상 디렉터리 (없으면 생성)")
     pi.add_argument("--type", choices=["fullstack", "planning-only"], default="fullstack")
     pi.add_argument("--label", help="프로젝트 라벨 (기본: 디렉터리명)")
+    pi.add_argument(
+        "--into-existing",
+        action="store_true",
+        help="이미 코드가 있는 저장소에 얹는다. 있던 파일은 덮어쓰지 않고, 기존 CLAUDE.md 는 옮겨서 연결한다.",
+    )
+    pi.add_argument("--dry-run", action="store_true", help="--into-existing 계획만 출력 (쓰지 않음)")
     pi.set_defaults(func=cmd_init)
 
     ps = sub.add_parser("sync", help="현재 폴더를 업스트림과 동기화")

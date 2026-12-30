@@ -45,6 +45,8 @@ my-project/
 └── (src/, package.json 등 — 본인 코드 자유)
 ```
 
+이미 코드가 있는 저장소라면 `init <path> --into-existing` 을 쓴다. 있던 파일은 덮어쓰지 않고, 기존 `CLAUDE.md` 는 `00_briefs/reference/` 로 옮겨 새 파일에서 연결한다. 먼저 `--dry-run` 으로 계획을 본다. 자세한 절차는 `10_foundation/HOW_TO_APPLY.md` §2.
+
 ---
 
 ## 2. 매일 시작 — 진입점 하나

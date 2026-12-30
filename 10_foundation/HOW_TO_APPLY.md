@@ -40,6 +40,34 @@ my-project/
 └── tests/            # fullstack만
 ```
 
+### 이미 코드가 있는 저장소에 얹을 때
+
+`init` 은 비어 있지 않은 폴더를 거부한다. 운영 중인 저장소에는 `--into-existing` 을 쓴다. 계획부터 확인한다.
+
+```bash
+cd ~/Projects/my-app          # origin/main 기반 격리 워크트리를 권장
+python3 "$METHODOLOGY/60_tools/methodology.py" init . --into-existing --dry-run
+python3 "$METHODOLOGY/60_tools/methodology.py" init . --into-existing
+```
+
+동작 원칙은 "있던 파일은 덮어쓰지 않는다" 하나다.
+
+| 대상 | 처리 |
+|------|------|
+| 기존 `CLAUDE.md`, `AGENTS.md` | 내용 그대로 `00_briefs/reference/project-rules*.md` 로 옮기고, 새 파일 끝의 `## Project Rules` 절에서 `@경로` 로 연결 |
+| `.gitignore` | 기존 규칙 유지, 관리 블록만 추가 |
+| `HANDOFF.md`, `TODO.md`, PR 템플릿 등 자리가 겹친 파일 | 그대로 두고 목록으로 보고 |
+| 코드 폴더 | `app/`, `server/`, `packages/` 같은 폴더가 이미 있으면 빈 `src/` 생략. `e2e/`, `test/` 가 있으면 `tests/` 생략 |
+
+적용 뒤 할 일:
+
+1. `CLAUDE.md`, `AGENTS.md` 의 Project Settings 채우기
+2. 옮긴 규칙 문서에서 운영 규칙과 겹치는 내용 줄이기
+3. 보고된 겹침 파일 확인. shared 경로와 겹친 파일은 다음 `sync` 가 덮어쓰므로 지킬 내용이면 먼저 옮긴다
+4. PR 로 올리기. CI 워크플로가 새로 들어가므로 Class B 이고 사람이 머지한다
+
+격리 워크트리에서 `ship` 하려면 그 워크트리에 의존성을 먼저 설치한다. `ship` 이 타입 검사를 돌리기 때문이다.
+
 ---
 
 ## 3. Fill Project Settings
