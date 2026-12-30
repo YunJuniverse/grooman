@@ -71,6 +71,7 @@ methodology wrap 호출해서 4개 라이브 파일 갱신 누락 점검해줘. 
 | 대시보드 빌드·서빙 (URL 보고용) | `Bash python3 60_tools/methodology.py dashboard` (세션 부팅 의무 호출) |
 | 부팅·환경 검증 | `Bash python3 60_tools/methodology.py version` |
 | 새 프로젝트에 적용 | `Bash python3 60_tools/methodology.py init <path>` |
+| 코드가 있는 저장소에 적용 | `Bash python3 60_tools/methodology.py init <path> --into-existing --dry-run` (계획 확인 뒤 `--dry-run` 제거) |
 | 기존 적용 프로젝트 갱신 | `Bash python3 60_tools/methodology.py sync --apply` |
 | 폴더 단위 탐색 | `Glob "20_guides/*.md"` 등 |
 

@@ -104,7 +104,12 @@
         {
           "label": "Init — 새 프로젝트에 방법론 적용",
           "command": "methodology init <path> --label <name> --type fullstack",
-          "description": "빈/기존 폴더에 NN_ 구조 + .ai 부팅 컨텍스트 생성. 70_meta 격리."
+          "description": "빈 폴더에 NN_ 구조 + .ai 부팅 컨텍스트 생성. 70_meta 격리."
+        },
+        {
+          "label": "Init (기존 저장소에 얹기)",
+          "command": "methodology init <path> --into-existing --dry-run",
+          "description": "이미 코드가 있는 저장소에 적용. 있던 파일은 덮어쓰지 않고 기존 CLAUDE.md 는 옮겨서 연결. 계획 확인 뒤 --dry-run 을 빼고 실행."
         },
         {
           "label": "Diff — 파일 vs upstream 비교",
